@@ -17,7 +17,7 @@ The render workflow:
 
 1. Validates the cell name shape (`^[NS][0-9]{4}_[EW][0-9]{5}$`).
 2. Writes sentinel `dem/_pending/<cell>.json` to R2 with `state=rendering` so the Worker can serve `202 Accepted` to subsequent client polls.
-3. Downloads the parent 1° Copernicus GLO-30 COG from `s3://copernicus-dem-30m/` (anonymous, AWS Open Data sponsorship, $0 egress).
+3. Downloads the parent 1° Copernicus GLO-30 COG from `s3://copernicus-dem-30m/` (anonymous, AWS Open Data sponsorship, $0 egress). If that object is confirmed missing (for example S3 404/NoSuchKey on a restricted or unreleased tile), the renderer retries the matching global GLO-90 object from `s3://copernicus-dem-90m/`. Transient/network failures do not fall back.
 4. Crops to the 0.25° cell via `gdal_translate -projwin`.
 5. Renders Terrain-RGB tiles at z14 only via `rio rgbify`.
 6. Converts MBTiles → PMTiles via `pmtiles convert`.
@@ -42,7 +42,9 @@ Format: `[NS]{lat × 100, 4 digits zero-padded}_[EW]{lon × 100, 5 digits zero-p
 ```
 .github/workflows/render-dem-cell.yml   # repository_dispatch + workflow_dispatch trigger
 scripts/
-  cell_to_bbox.py                       # cell name -> bbox + Copernicus source tile resolver
+  cell_to_bbox.py                       # cell name -> bbox + primary Copernicus source tile resolver
+  dem_source.py                         # cell name -> bbox + ordered GLO-30/GLO-90 source candidates
+  download_dem_source.sh                # anonymous S3 download with missing-object-only fallback
   render_cell.sh                        # download / crop / encode / convert / upload
   sentinel.sh                           # write state JSON to R2
 ```

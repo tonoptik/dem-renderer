@@ -22,8 +22,9 @@
 # state=failed sentinel update.
 #
 # Pipeline:
-#   1. Resolve bbox + source-tile filename from cell name via cell_to_bbox.py
-#   2. aws s3 cp the 1 deg COG (anonymous, no-sign-request)
+#   1. Resolve bbox + ordered source candidates from cell name via dem_source.py
+#   2. aws s3 cp the 1 deg COG (anonymous, no-sign-request), falling back
+#      from GLO-30 to GLO-90 only when the primary object is confirmed missing
 #   3. gdal_translate -a_srs EPSG:4326 -ot Float32 -projwin to 0.25 deg bbox
 #   4. rio rgbify --min-z 14 --max-z 14 to MBTiles
 #   5. sqlite3 inject minzoom/maxzoom metadata
@@ -42,24 +43,24 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 WORK="$(mktemp -d -t dem-XXXXXX)"
 trap 'rm -rf "$WORK"' EXIT
 
-# --- Step 1: parse cell, derive bbox + source filename ---------------------
+# --- Step 1: parse cell, derive bbox + source candidates --------------------
 META_JSON="$WORK/cell.json"
-python3 "$SCRIPT_DIR/cell_to_bbox.py" "$CELL" > "$META_JSON"
+python3 "$SCRIPT_DIR/dem_source.py" "$CELL" > "$META_JSON"
 LON_MIN=$(python3 -c "import json,sys; print(json.load(open('$META_JSON'))['bbox']['lon_min'])")
 LAT_MIN=$(python3 -c "import json,sys; print(json.load(open('$META_JSON'))['bbox']['lat_min'])")
 LON_MAX=$(python3 -c "import json,sys; print(json.load(open('$META_JSON'))['bbox']['lon_max'])")
 LAT_MAX=$(python3 -c "import json,sys; print(json.load(open('$META_JSON'))['bbox']['lat_max'])")
 SRC_KEY=$(python3 -c "import json; print(json.load(open('$META_JSON'))['source_tile']['s3_key'])")
-SRC_FILENAME=$(python3 -c "import json; print(json.load(open('$META_JSON'))['source_tile']['filename'])")
+SOURCE_ARGS=()
+while IFS=$'\t' read -r bucket key; do
+  SOURCE_ARGS+=("$bucket" "$key")
+done < <(python3 -c "import json; data=json.load(open('$META_JSON')); [print(c['bucket'] + '\\t' + c['s3_key']) for c in data['source_candidates']]")
 
-echo "[render] cell=$CELL bbox=[$LON_MIN,$LAT_MIN,$LON_MAX,$LAT_MAX] src=$SRC_KEY" >&2
+echo "[render] cell=$CELL bbox=[$LON_MIN,$LAT_MIN,$LON_MAX,$LAT_MAX] primary_src=$SRC_KEY" >&2
 
 # --- Step 2: download Copernicus 1 deg COG, anonymous S3 -------------------
 SRC_TIF="$WORK/src.tif"
-aws s3 cp --no-sign-request \
-  --region eu-central-1 \
-  --cli-read-timeout 30 --cli-connect-timeout 10 \
-  "s3://copernicus-dem-30m/$SRC_KEY" "$SRC_TIF"
+bash "$SCRIPT_DIR/download_dem_source.sh" "$SRC_TIF" "${SOURCE_ARGS[@]}"
 
 # --- Step 3: strip compound CRS + crop to 0.25 deg bbox --------------------
 # gdal_translate -projwin uses ulx uly lrx lry (upper-left, lower-right)
