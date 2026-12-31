@@ -25,7 +25,7 @@ concurrency:
 
 jobs:
   render:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     env:
@@ -51,7 +51,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
             gdal-bin python3-gdal sqlite3 curl
-          # aws CLI v2 is preinstalled on ubuntu-latest runners; verify
+          # aws CLI v2 is preinstalled on the hosted runner; verify
           aws --version
 
       - name: Install rclone
@@ -68,19 +68,25 @@ jobs:
           sudo mv /tmp/pmtiles /usr/local/bin/pmtiles
           pmtiles version
 
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
       - name: Install rio-rgbify (patched)
         run: |
           # rio-rgbify 0.3.2 has two known incompatibilities with modern stack;
           # both are fixed in-place by sed BEFORE first import.
           # (See tech/CLAUDE.md memory pmtiles_day1_upstream_tooling_traps_2026_05_22)
-          pip install --quiet 'rasterio<1.4' 'numpy<2'
-          pip install --quiet rio-rgbify==0.3.2
+          # Avoid fallback to legacy rasterio setup.py on a new runner Python.
+          python3 -m pip install --quiet --only-binary=rasterio,numpy rasterio==1.3.11 numpy==1.26.4 rio-rgbify==0.3.2
+          python3 -m pip check
           RGB_DIR=$(python3 -c "import rio_rgbify, os; print(os.path.dirname(rio_rgbify.__file__))")
           # Trap 1: PROJ 9.x rejects densify_pts=0
           grep -l "densify_pts=0" "$RGB_DIR"/*.py | xargs -r sed -i 's/densify_pts=0/densify_pts=21/g'
           # Trap 2: rasterio 1.3 rejects legacy PROJ4 dict syntax for dst_crs
           grep -lE "dst_crs=\"init=['\"]epsg" "$RGB_DIR"/*.py | xargs -r sed -i -E "s/dst_crs=\"init=['\"]epsg:([0-9]+)['\"]?\"/dst_crs=\"EPSG:\1\"/g"
           rio --version
+          rio rgbify --help >/dev/null
 
       - name: Write sentinel state=rendering
         run: bash scripts/sentinel.sh write "$CELL" rendering
